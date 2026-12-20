@@ -84,6 +84,8 @@
     .result .btns { display: flex; gap: 6px; flex: none; }
     .result .btn { padding: 8px 10px; font-size: 13px; }
     .msg { color: #999; font-size: 14px; padding: 20px 4px; }
+    .result .src { display: inline-block; margin-top: 4px; font-size: 12px; color: #787774; }
+    .credit { font-size: 12px; color: #999; text-align: right; }
 
     .form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; max-width: 560px; }
     .form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #787774; }
@@ -121,6 +123,7 @@
       <button class="btn gray" type="button" data-close>닫기</button>
     </form>
     <div class="results" id="results"><div class="msg">찾고 싶은 책을 검색해 보세요.</div></div>
+    <div class="credit" id="credit"></div>
   </div>
 
   <!-- 수동 추가 -->
@@ -212,14 +215,21 @@
         const spineImg = safeUrl(b.spineImg);
         const color = /^#?[0-9a-f]{6}$/i.test(b.spineColor || '') ? (b.spineColor[0] === '#' ? b.spineColor : '#' + b.spineColor) : pickColor(b.title);
         const width = Math.max(26, Math.min(58, Math.round((b.pages || 280) / 11)));
+        const colored = `<div class="spine" style="width:${width}px;background:${color};color:${inkFor(color)}"><b>${esc(b.title)}</b><small>${esc((b.author || '').split(',')[0])}</small></div>`;
+        // 예스24는 책등이 없는 책에도 '이미지 준비중' 그림을 주므로, 세로로 길쭉하지 않으면 색 책등으로 바꿉니다
         const spine = spineImg
-          ? `<img class="spine-img" src="${esc(spineImg)}" alt="${esc(b.title)}" />`
-          : `<div class="spine" style="width:${width}px;background:${color};color:${inkFor(color)}"><b>${esc(b.title)}</b><small>${esc((b.author || '').split(',')[0])}</small></div>`;
+          ? `<img class="spine-img" data-guard src="${esc(spineImg)}" alt="${esc(b.title)}" /><template>${colored}</template>`
+          : colored;
         return `<div class="book-item" data-i="${i}">
             <div class="cover-popup">${cover ? `<img src="${esc(cover)}" alt="" />` : ''}<span>${esc(b.title)}</span></div>
             ${spine}
           </div>`;
       }).join('');
+      shelf.querySelectorAll('img[data-guard]').forEach((img) => {
+        const swap = () => { const t = img.nextElementSibling; if (t && t.tagName === 'TEMPLATE') img.replaceWith(t.content.cloneNode(true)); };
+        const check = () => { if (!img.naturalWidth || img.naturalHeight / img.naturalWidth < 3) swap(); };
+        if (img.complete) check(); else { img.addEventListener('load', check); img.addEventListener('error', swap); }
+      });
       shelf.querySelectorAll('.book-item').forEach((el) => {
         el.addEventListener('click', () => window.open(list[+el.dataset.i].url, '_blank'));
       });
@@ -248,6 +258,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '검색 오류');
         found = data.books || [];
+        $('credit').textContent = data.source === 'yes24' ? '도서 정보 제공: 예스24' : '도서 정보 제공: 카카오';
       } catch (e) {
         box.innerHTML = `<div class="msg">${esc(e.message)}</div>`;
         return;
@@ -260,7 +271,7 @@
         const img = safeUrl(b.thumbnail);
         return `<div class="result">
           ${img ? `<img src="${esc(img)}" alt="" />` : '<div class="noimg"></div>'}
-          <div class="info"><b>${esc(b.title)}</b><span>${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}</span></div>
+          <div class="info"><b>${esc(b.title)}</b><span>${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}${b.pages ? ' · ' + esc(b.pages) + '쪽' : ''}</span>${safeUrl(b.link) ? `<a class="src" href="${esc(b.link)}" target="_blank" rel="noopener">상세보기</a>` : ''}</div>
           <div class="btns">
             <button class="btn dark" data-add="${i}" data-status="완독">완독</button>
             <button class="btn" data-add="${i}" data-status="읽는 중">읽는 중</button>
@@ -278,7 +289,7 @@
       row.querySelectorAll('button').forEach((x) => (x.disabled = true));
       btn.textContent = '추가 중...';
       try {
-        await addBook({ title: b.title, author: b.author, publisher: b.publisher, isbn: b.isbn, cover: b.cover || b.thumbnail, status });
+        await addBook({ title: b.title, author: b.author, publisher: b.publisher, isbn: b.isbn, pages: b.pages, cover: b.cover || b.thumbnail, spine: b.spine, link: b.link, status });
         btn.textContent = '추가됨 ✓';
         toast(`「${b.title}」을(를) ${status}(으)로 추가했어요`);
         load(true);

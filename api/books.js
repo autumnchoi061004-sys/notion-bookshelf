@@ -10,8 +10,11 @@ const P = {
   date: '완독일',
   cover: '책 표지',
   spine: '책등 이미지',
-  spineColor: '책등 색상'
+  spineColor: '책등 색상',
+  link: '링크' // 없으면 저장하지 않습니다
 };
+
+const YES24_KEY = () => (process.env.YES24_API_KEY || '').trim();
 
 // 한국 시간 기준 오늘 날짜 (YYYY-MM-DD)
 function todayKST() {
@@ -35,11 +38,58 @@ function fileUrl(prop) {
   return f?.file?.url || f?.external?.url || '';
 }
 
-// ISBN으로 구글 북스에서 쪽수 찾기 (카카오는 쪽수를 주지 않음)
-async function findPages(isbn) {
-  const list = String(isbn || '').split(/\s+/).filter(Boolean);
-  // ISBN-13을 먼저 시도
-  list.sort((a, b) => b.length - a.length);
+const https = (u) => /^https:\/\//.test(u || '');
+const external = (name, url) => ({ files: [{ name, type: 'external', external: { url } }] });
+
+// ---------- 예스24 ----------
+function fromYes24(d) {
+  if (!d) return null;
+  return {
+    title: d.title, author: d.author, publisher: d.publisher,
+    pages: d.pages || 0, cover: d.cover || '', spine: d.sideCover || '', link: d.link || ''
+  };
+}
+
+async function yes24ByIsbn(isbn) {
+  if (!YES24_KEY()) return null;
+  const codes = String(isbn || '').split(/\s+/).filter((c) => c.length === 13);
+  for (const code of codes) {
+    try {
+      const r = await fetch(
+        `https://apis.yes24.com/v1/goods/itemDetail?searchType=ISBN13&detail=Y&query=${code}`,
+        { headers: { 'X-Api-Key': YES24_KEY() } }
+      );
+      if (!r.ok) continue;
+      const d = await r.json();
+      const item = d.data?.items?.[0];
+      if (item) return fromYes24(item);
+    } catch (e) { /* 다음 ISBN */ }
+  }
+  return null;
+}
+
+async function yes24ByTitle(title, author) {
+  if (!YES24_KEY()) return null;
+  const q = [title, (author || '').split(',')[0]].filter(Boolean).join(' ');
+  try {
+    const r = await fetch(
+      `https://apis.yes24.com/v1/goods/itemList?category=BOOK&detail=Y&pageSize=5&query=${encodeURIComponent(q)}`,
+      { headers: { 'X-Api-Key': YES24_KEY() } }
+    );
+    if (!r.ok) return null;
+    const d = await r.json();
+    const items = d.data?.items || [];
+    const norm = (s) => String(s || '').replace(/\s|[^\p{L}\p{N}]/gu, '');
+    const best = items.find((i) => norm(i.title) === norm(title)) || items[0];
+    return fromYes24(best);
+  } catch (e) {
+    return null;
+  }
+}
+
+// ISBN으로 구글 북스에서 쪽수 찾기 (마지막 수단)
+async function googlePages(isbn) {
+  const list = String(isbn || '').split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
   for (const code of list) {
     try {
       const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(code)}`);
@@ -47,7 +97,7 @@ async function findPages(isbn) {
       const d = await r.json();
       const n = d.items?.[0]?.volumeInfo?.pageCount;
       if (n) return n;
-    } catch (e) { /* 다음 ISBN 시도 */ }
+    } catch (e) { /* 다음 ISBN */ }
   }
   return 0;
 }
@@ -66,20 +116,37 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(204).end();
 
-  const notion = new Client({ auth: process.env.NOTION_API_KEY });
-  const databaseId = process.env.NOTION_DATABASE_ID;
+  const notion = new Client({ auth: (process.env.NOTION_API_KEY || '').trim() });
+  const databaseId = (process.env.NOTION_DATABASE_ID || '').trim();
 
   try {
+    const db = await notion.databases.retrieve({ database_id: databaseId });
+    const hasLink = db.properties?.[P.link]?.type === 'url';
+
     // ---------- 책 추가 ----------
     if (req.method === 'POST') {
       const b = await readBody(req);
       const title = String(b.title || '').trim();
       if (!title) return res.status(400).json({ error: '책 제목이 비어 있어요.' });
 
-      const status = b.status === '읽는 중' ? '읽는 중' : '완독';
       let pages = Number(b.pages) || 0;
-      if (!pages && b.isbn) pages = await findPages(b.isbn);
+      let spine = https(b.spine) ? b.spine : '';
+      let cover = https(b.cover) ? b.cover : '';
+      let link = https(b.link) ? b.link : '';
 
+      // 검색 결과에 쪽수나 책등이 없으면 ISBN으로 예스24에서 다시 찾기
+      if (b.isbn && (!pages || !spine)) {
+        const y = await yes24ByIsbn(b.isbn);
+        if (y) {
+          pages = pages || y.pages;
+          spine = spine || y.spine;
+          if (y.link && (!link || /kakao|daum/.test(link))) link = y.link;
+          cover = cover || y.cover;
+        }
+      }
+      if (!pages && b.isbn) pages = await googlePages(b.isbn);
+
+      const status = b.status === '읽는 중' ? '읽는 중' : '완독';
       const props = {
         [P.title]: { title: text(title) },
         [P.author]: { rich_text: text(b.author) },
@@ -89,22 +156,20 @@ module.exports = async (req, res) => {
       if (pages) props[P.pages] = { number: pages };
       const date = b.date || (status === '완독' ? todayKST() : '');
       if (date) props[P.date] = { date: { start: date } };
-      if (b.cover && /^https:\/\//.test(b.cover)) {
-        props[P.cover] = { files: [{ name: 'cover', type: 'external', external: { url: b.cover } }] };
-      }
+      if (cover) props[P.cover] = external('cover', cover);
+      if (spine) props[P.spine] = external('spine', spine);
       if (b.spineColor) props[P.spineColor] = { rich_text: text(b.spineColor) };
+      if (hasLink && link) props[P.link] = { url: link };
 
       const page = await notion.pages.create({
         parent: { database_id: databaseId },
         properties: props,
-        ...(b.cover && /^https:\/\//.test(b.cover)
-          ? { cover: { type: 'external', external: { url: b.cover } } }
-          : {})
+        ...(cover ? { cover: { type: 'external', external: { url: cover } } } : {})
       });
-      return res.status(200).json({ ok: true, id: page.id, pages });
+      return res.status(200).json({ ok: true, id: page.id, pages, spine: !!spine });
     }
 
-    // ---------- 책 목록 ----------
+    // ---------- 책 목록 읽기 ----------
     const results = [];
     let cursor;
     do {
@@ -117,6 +182,35 @@ module.exports = async (req, res) => {
       results.push(...r.results);
       cursor = r.has_more ? r.next_cursor : undefined;
     } while (cursor);
+
+    // ---------- 빈 정보 채우기: /api/books?fill=1 ----------
+    // 이미 등록된 책 중 쪽수나 책등 이미지가 빈 책을 예스24에서 찾아 채웁니다 (한 번에 최대 15권)
+    if (req.query?.fill) {
+      if (!YES24_KEY()) return res.status(400).json({ error: 'YES24_API_KEY가 필요해요.' });
+      const todo = results.filter((p) => {
+        const pr = p.properties;
+        return !pr[P.pages]?.number || !(pr[P.spine]?.files || []).length;
+      }).slice(0, 15);
+      const report = [];
+      for (const page of todo) {
+        const pr = page.properties;
+        const title = pr[P.title]?.title?.map((t) => t.plain_text).join('') || '';
+        const y = await yes24ByTitle(title, plain(pr[P.author]));
+        if (!y) { report.push({ title, result: '못 찾음' }); continue; }
+        const update = {};
+        if (!pr[P.pages]?.number && y.pages) update[P.pages] = { number: y.pages };
+        if (!(pr[P.spine]?.files || []).length && https(y.spine)) update[P.spine] = external('spine', y.spine);
+        if (!(pr[P.cover]?.files || []).length && https(y.cover)) update[P.cover] = external('cover', y.cover);
+        if (hasLink && !pr[P.link]?.url && https(y.link)) update[P.link] = { url: y.link };
+        if (Object.keys(update).length) {
+          await notion.pages.update({ page_id: page.id, properties: update });
+          report.push({ title, result: `채움 → ${y.title}`, filled: Object.keys(update) });
+        } else {
+          report.push({ title, result: '채울 정보 없음' });
+        }
+      }
+      return res.status(200).json({ checked: todo.length, report });
+    }
 
     const books = results.map((page) => {
       const props = page.properties;
