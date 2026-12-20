@@ -45,11 +45,12 @@
     }
     .spine {
       height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
-      padding: 10px 2px; border-radius: 2px 2px 0 0; box-shadow: 2px 0 5px rgba(0,0,0,.15);
-      writing-mode: vertical-rl; text-orientation: upright; overflow: hidden;
+      padding: 12px 2px 10px; border-radius: 2px 2px 0 0; box-shadow: 2px 0 5px rgba(0,0,0,.15);
+      overflow: hidden; font-family: var(--spine-font, inherit);
     }
-    .spine b { font-size: 12px; font-weight: 700; letter-spacing: 1px; white-space: nowrap; overflow: hidden; max-height: 150px; }
-    .spine small { font-size: 9px; opacity: .8; white-space: nowrap; overflow: hidden; max-height: 50px; }
+    .spine b, .spine small { writing-mode: vertical-rl; text-orientation: upright; white-space: nowrap; overflow: hidden; }
+    .spine b { font-size: var(--spine-title, 13px); font-weight: var(--spine-weight, 700); letter-spacing: var(--spine-spacing, 1px); max-height: 160px; }
+    .spine small { font-size: var(--spine-author, 9px); opacity: .85; max-height: 46px; }
     .cover-popup {
       display: none; position: absolute; bottom: 230px; left: 50%; transform: translateX(-50%);
       background: #fff; padding: 6px; border-radius: 6px; box-shadow: 0 8px 20px rgba(0,0,0,.2);
@@ -148,6 +149,25 @@
   <div class="toast" id="toast"></div>
 
   <script>
+  /* =========================================================
+     책등 꾸미기 설정 — 여기만 바꾸면 됩니다
+     (책등 이미지가 없어서 단색으로 나오는 책에만 적용돼요)
+     ========================================================= */
+  const SPINE_STYLE = {
+    // 폰트: Google Fonts 한글 폰트 이름 그대로 (예: 'Gowun Batang', 'Noto Serif KR',
+    //   'Nanum Myeongjo', 'Gowun Dodum', 'Noto Sans KR', 'Do Hyeon', 'Jua', 'Black Han Sans')
+    //   빈칸('')이면 기기 기본 폰트
+    font: 'Gowun Batang',
+    titleSize: 13,        // 제목 글자 크기(px)
+    titleWeight: 700,     // 제목 굵기: 400 보통 / 700 굵게 (폰트마다 지원 굵기가 달라요)
+    authorSize: 9,        // 저자 글자 크기(px)
+    showAuthor: true,     // 저자 이름 표시 여부 (true / false)
+    letterSpacing: 1,     // 글자 사이 간격(px)
+    // 노션 '책등 색상'을 비워둔 책에 돌아가며 쓰는 색들
+    palette: ['#3a5a40', '#2b3a55', '#7d4e57', '#d9c5b2', '#c06c3e', '#e9e3d5',
+              '#5c6b73', '#a3b18a', '#f2cc8f', '#264653', '#e07a5f', '#dcd6f7']
+  };
+  /* ========================================================= */
   {
     let allBooks = [];
     const $ = (id) => document.getElementById(id);
@@ -159,7 +179,31 @@
     };
 
     // 책등 색상이 없을 때 제목으로 정하는 색
-    const PALETTE = ['#3a5a40', '#2b3a55', '#7d4e57', '#d9c5b2', '#c06c3e', '#e9e3d5', '#5c6b73', '#a3b18a', '#f2cc8f', '#264653', '#e07a5f', '#dcd6f7'];
+    const PALETTE = SPINE_STYLE.palette && SPINE_STYLE.palette.length ? SPINE_STYLE.palette : ['#5c6b73'];
+
+    // 책등 스타일 적용 (폰트 불러오기 + 크기)
+    {
+      const s = SPINE_STYLE, root = document.documentElement.style;
+      if (s.font) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(s.font).replace(/%20/g, '+') + ':wght@400;700;800&display=swap';
+        document.head.appendChild(link);
+        root.setProperty('--spine-font', `'${s.font.replace(/'/g, '')}', sans-serif`);
+      }
+      root.setProperty('--spine-title', (s.titleSize || 13) + 'px');
+      root.setProperty('--spine-weight', s.titleWeight || 700);
+      root.setProperty('--spine-author', (s.authorSize || 9) + 'px');
+      root.setProperty('--spine-spacing', (s.letterSpacing ?? 1) + 'px');
+    }
+
+    // 노션 '책등 색상' 읽기: "#3a5a40" 또는 "#3a5a40 #ffffff"(배경 글자색)
+    function parseColors(v, title) {
+      const hex = (x) => /^#?[0-9a-f]{6}$/i.test(x || '') ? (x[0] === '#' ? x : '#' + x) : '';
+      const [bgRaw, inkRaw] = String(v || '').trim().split(/[\s,/]+/);
+      const bg = hex(bgRaw) || pickColor(title);
+      return { bg, ink: hex(inkRaw) || inkFor(bg) };
+    }
     function pickColor(title) {
       let h = 0;
       for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -213,9 +257,9 @@
       shelf.innerHTML = list.map((b, i) => {
         const cover = safeUrl(b.coverImg);
         const spineImg = safeUrl(b.spineImg);
-        const color = /^#?[0-9a-f]{6}$/i.test(b.spineColor || '') ? (b.spineColor[0] === '#' ? b.spineColor : '#' + b.spineColor) : pickColor(b.title);
+        const c = parseColors(b.spineColor, b.title);
         const width = Math.max(26, Math.min(58, Math.round((b.pages || 280) / 11)));
-        const colored = `<div class="spine" style="width:${width}px;background:${color};color:${inkFor(color)}"><b>${esc(b.title)}</b><small>${esc((b.author || '').split(',')[0])}</small></div>`;
+        const colored = `<div class="spine" style="width:${width}px;background:${c.bg};color:${c.ink}"><b>${esc(b.title)}</b>${SPINE_STYLE.showAuthor ? `<small>${esc((b.author || '').split(',')[0])}</small>` : ''}</div>`;
         // 예스24는 책등이 없는 책에도 '이미지 준비중' 그림을 주므로, 세로로 길쭉하지 않으면 색 책등으로 바꿉니다
         const spine = spineImg
           ? `<img class="spine-img" data-guard src="${esc(spineImg)}" alt="${esc(b.title)}" /><template>${colored}</template>`
